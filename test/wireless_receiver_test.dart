@@ -1,6 +1,6 @@
-import 'dart:typed_data';
-
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:r_sodium_precision_touchpad_configurator/src/app.dart';
 import 'package:r_sodium_precision_touchpad_configurator/src/app_controller.dart';
 import 'package:r_sodium_precision_touchpad_configurator/src/config.dart';
 import 'package:r_sodium_precision_touchpad_configurator/src/device_client.dart';
@@ -78,7 +78,7 @@ class DualTransport extends MockHidTransport {
   final configs = <String, TouchpadConfig>{};
   final openedIds = <String>[];
   String? active;
-  int featureGets = 0;
+  int featureGets = 0, batteryGets = 0;
 
   @override
   Future<List<HidDevice>> enumerate() async => attached;
@@ -98,7 +98,11 @@ class DualTransport extends MockHidTransport {
   }
 
   @override
-  Future<int> getFeature(int reportId) {
+  Future<int> getFeature(int reportId) async {
+    if (active == 'R' && reportId == 0x44) {
+      batteryGets++;
+      return 88;
+    }
     featureGets++;
     return super.getFeature(reportId);
   }
@@ -120,6 +124,8 @@ void main() {
       expect(c.current!.intensity, 63);
       expect(t.featureReads, 0);
       expect(t.featureWrites, 0);
+      expect(t.batteryReads, 1);
+      expect(c.batteryLevel, 85);
       expect(t.timeouts, isNotEmpty);
       expect(
         t.timeouts.every((ms) => ms > DeviceClient.wiredTimeoutMs),
@@ -198,13 +204,102 @@ void main() {
       expect(c.client.wireless, isTrue);
       expect(c.current!.intensity, 63);
       expect(t.featureGets, 0);
+      expect(t.batteryGets, 1);
+      expect(c.batteryLevel, 88);
+      expect(c.isWirelessConnection, isTrue);
+      expect(c.connectionCode, '2.4g');
 
       await c.connect(touchpadDevice);
       expect(c.selected!.id, touchpadDevice.id);
       expect(c.client.wireless, isFalse);
       expect(c.current!.intensity, 40);
+      expect(c.batteryLevel, isNull);
+      expect(c.isWirelessConnection, isFalse);
+      expect(c.connectionCode, 'usb');
     },
   );
+
+  test(
+    '2.4G receiver battery reports valid values and clears unknown',
+    () async {
+      final t = RecordingReceiverTransport(receiver: true)..batteryLevel = 73;
+      final c = AppController(transport: t);
+      addTearDown(c.dispose);
+      await c.scan();
+      expect(c.batteryLevel, 73);
+      expect(t.batteryReads, 1);
+      expect(t.featureReads, 0);
+
+      t.batteryLevel = 19;
+      await c.pollBattery();
+      expect(c.batteryLevel, 19);
+
+      t.batteryLevel = 101;
+      await c.pollBattery();
+      expect(c.batteryLevel, isNull);
+
+      t.batteryLevel = null;
+      await c.pollBattery();
+      expect(c.batteryLevel, isNull);
+    },
+  );
+
+  test('Wired touchpad does not poll receiver battery', () async {
+    final t = RecordingReceiverTransport()..batteryLevel = 73;
+    final c = AppController(transport: t);
+    addTearDown(c.dispose);
+    await c.scan();
+    expect(c.connected, isTrue, reason: c.error);
+    expect(c.batteryLevel, isNull);
+    expect(t.batteryReads, 0);
+    expect(c.isWirelessConnection, isFalse);
+    expect(c.connectionCode, 'usb');
+  });
+
+  testWidgets('Tray sync sends connection and battery updates', (tester) async {
+    final calls = <MethodCall>[];
+    const channel = MethodChannel('technology.rsodium/tray');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final t = MockHidTransport(receiver: true)..batteryLevel = 85;
+    final c = AppController(transport: t);
+    addTearDown(c.dispose);
+    await c.scan();
+    await tester.pumpWidget(TouchpadApp(controller: c));
+    await tester.pumpAndSettle();
+    expect(calls, isNotEmpty);
+    expect(calls.last.method, 'update');
+    expect(calls.last.arguments, {
+      'connected': true,
+      'wireless': true,
+      'connection': '2.4g',
+      'battery': 85,
+      'device': 'R-SODIUM 演示接收器',
+    });
+
+    t.batteryLevel = 18;
+    await c.pollBattery();
+    await tester.pumpAndSettle();
+    expect((calls.last.arguments as Map)['battery'], 18);
+
+    t.batteryLevel = null;
+    await c.pollBattery();
+    await tester.pumpAndSettle();
+    expect((calls.last.arguments as Map)['battery'], -1);
+
+    t.present = false;
+    await c.scan();
+    await tester.pumpAndSettle();
+    expect((calls.last.arguments as Map)['connected'], false);
+    expect((calls.last.arguments as Map)['wireless'], false);
+    expect((calls.last.arguments as Map)['connection'], 'none');
+  });
 
   test(
     '2.4G RSTP_RESTART waits for re-enumeration and verifies readback',

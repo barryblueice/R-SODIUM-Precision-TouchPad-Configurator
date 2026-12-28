@@ -54,7 +54,7 @@ struct Collection {
   std::wstring path;
   std::string container, name, serial;
   HIDP_CAPS caps{};
-  bool press = false, intensity = false;
+  bool press = false, intensity = false, battery = false;
   USHORT vendor = 0, product = 0;
   int interface_number = -1;
   bool SupportsDfu() const {
@@ -145,6 +145,7 @@ std::vector<Collection> Enumerate() {
         for (USHORT i = 0; i < count; i++) {
           c.press = c.press || values[i].ReportID == 0x40;
           c.intensity = c.intensity || values[i].ReportID == 0x41;
+          c.battery = c.battery || values[i].ReportID == 0x44;
         }
       }
     }
@@ -235,6 +236,9 @@ void HidBridge::CloseHandles() {
     if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
     handle = INVALID_HANDLE_VALUE;
   }
+  if (battery_ != INVALID_HANDLE_VALUE) CloseHandle(battery_);
+  battery_ = INVALID_HANDLE_VALUE;
+  battery_length_ = 0;
   feature_lengths_[0] = feature_lengths_[1] = 0;
 }
 HidBridge::Value HidBridge::Run(const std::string& method, const Map& args) {
@@ -326,8 +330,18 @@ HidBridge::Value HidBridge::Run(const std::string& method, const Map& args) {
         if (generic_ != INVALID_HANDLE_VALUE) HidD_FlushQueue(generic_);
       }
       // The receiver keeps Feature 0x40/0x41 for Windows Haptics; never use
-      // them as a configuration fallback.
-      if (c.product != 0x072C) continue;
+      // them as a configuration fallback. It may expose battery on 0x44 only.
+      if (c.product == 0x072D) {
+        if (c.battery && c.caps.FeatureReportByteLength >= 2 &&
+            battery_ == INVALID_HANDLE_VALUE) {
+          battery_ = CreateFileW(c.path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+              nullptr, OPEN_EXISTING, 0, nullptr);
+          if (battery_ != INVALID_HANDLE_VALUE) {
+            battery_length_ = c.caps.FeatureReportByteLength;
+          }
+        }
+        continue;
+      }
       const bool supported[] = {c.press, c.intensity};
       for (int i = 0; i < 2; i++) {
         if (supported[i] && c.caps.FeatureReportByteLength >= 2 && features_[i] == INVALID_HANDLE_VALUE) {
@@ -338,7 +352,8 @@ HidBridge::Value HidBridge::Run(const std::string& method, const Map& args) {
       }
     }
     if (!found) throw NativeError("disconnected", "Target device is no longer present");
-    if (generic_ == INVALID_HANDLE_VALUE && features_[0] == INVALID_HANDLE_VALUE && features_[1] == INVALID_HANDLE_VALUE) {
+    if (generic_ == INVALID_HANDLE_VALUE && features_[0] == INVALID_HANDLE_VALUE &&
+        features_[1] == INVALID_HANDLE_VALUE && battery_ == INVALID_HANDLE_VALUE) {
       throw NativeError("access_denied", "No accessible configuration collection for 0D00:072C/072D");
     }
     return Value();
@@ -384,7 +399,16 @@ HidBridge::Value HidBridge::Run(const std::string& method, const Map& args) {
   }
   if (method == "getFeature" || method == "setFeature") {
     const int id = Integer(args, "reportId");
-    if (id != 0x40 && id != 0x41) throw NativeError("argument", "Only feature reports 0x40 and 0x41 are allowed");
+    if (id == 0x44) {
+      if (method == "setFeature") throw NativeError("argument", "Battery feature report is read-only");
+      if (battery_ == INVALID_HANDLE_VALUE) throw NativeError("unsupported", "Battery report is unavailable");
+      std::vector<uint8_t> report(battery_length_, 0);
+      report[0] = static_cast<uint8_t>(id);
+      if (!HidD_GetFeature(battery_, report.data(), static_cast<ULONG>(report.size()))) Fail("HidD_GetFeature");
+      if (report[0] != id) throw NativeError("report", "Feature report ID mismatch");
+      return Value(static_cast<int32_t>(report[1]));
+    }
+    if (id != 0x40 && id != 0x41) throw NativeError("argument", "Only feature reports 0x40, 0x41 and 0x44 are allowed");
     const int index = id - 0x40;
     if (features_[index] == INVALID_HANDLE_VALUE) throw NativeError("unsupported", "Feature collection is unavailable");
     std::vector<uint8_t> report(feature_lengths_[index], 0);

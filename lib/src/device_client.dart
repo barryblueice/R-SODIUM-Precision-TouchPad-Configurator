@@ -114,6 +114,17 @@ class DeviceClient {
     return readConfig();
   }
 
+  Future<int?> readBattery() async {
+    if (!wireless) return null;
+    try {
+      final value = await transport.getFeature(0x44);
+      if (value < 0 || value > 100) return null;
+      return value;
+    } on HidException {
+      return null;
+    }
+  }
+
   Future<TouchpadConfig> readConfig() async {
     if (!modern && wireless) {
       throw const HidException(

@@ -119,6 +119,7 @@ class MockHidTransport extends HidTransport {
     this.receiver = false,
     this.capabilities = Capability.all,
     this.configVersion = 5,
+    this.batteryLevel = 85,
   }) : config = TouchpadConfig(
          autoSwitchConnection:
              !legacy &&
@@ -134,7 +135,8 @@ class MockHidTransport extends HidTransport {
   bool dropWriteReply = false, ignoreWrites = false;
   int writeStatus = Status.ok;
   int writes = 0;
-  int featureReads = 0, featureWrites = 0;
+  int featureReads = 0, featureWrites = 0, batteryReads = 0;
+  int? batteryLevel;
   int dfuRequests = 0;
   TouchpadConfig config;
   final Queue<Uint8List> replies = Queue();
@@ -235,6 +237,14 @@ class MockHidTransport extends HidTransport {
   @override
   Future<int> getFeature(int reportId) async {
     check();
+    if (receiver && reportId == 0x44) {
+      batteryReads++;
+      final level = batteryLevel;
+      if (level == null) {
+        throw const HidException('unsupported', '设备电量不可用');
+      }
+      return level;
+    }
     featureReads++;
     if (receiver) {
       throw const HidException('unsupported', '2.4G 接收器不提供 Feature 配置通道');

@@ -40,5 +40,7 @@ class HidBridge {
   HANDLE generic_ = INVALID_HANDLE_VALUE;
   HANDLE features_[2] = {INVALID_HANDLE_VALUE, INVALID_HANDLE_VALUE};
   USHORT feature_lengths_[2] = {0, 0};
+  HANDLE battery_ = INVALID_HANDLE_VALUE;
+  USHORT battery_length_ = 0;
 };
 #endif

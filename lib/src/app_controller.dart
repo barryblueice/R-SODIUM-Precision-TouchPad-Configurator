@@ -36,13 +36,21 @@ class AppController extends ChangeNotifier {
   String? dfuMessage;
   final Set<String> _dfuWaitingIds = {};
   Timer? _timer;
-  bool _disposed = false, _scanning = false;
+  Timer? _batteryTimer;
+  bool _disposed = false, _scanning = false, _pollingBattery = false;
   int _epoch = 0;
   TouchpadConfig? _pendingReconnect;
   int _pendingCapabilities = 0;
   DateTime? _nextAutoAttempt;
+  int? batteryLevel;
 
   bool get demo => transport.isDemo;
+  bool get isWirelessConnection => connected && selected?.isReceiver == true;
+  String get connectionCode => !connected
+      ? 'none'
+      : selected?.isReceiver == true
+      ? '2.4g'
+      : 'usb';
   HidDevice? get dfuTarget {
     for (final device in devices) {
       if (device.id == selected?.id && device.supportsDfu) return device;
@@ -89,6 +97,45 @@ class AppController extends ChangeNotifier {
     _timer = Timer.periodic(const Duration(seconds: 2), (_) {
       scan();
     });
+    _batteryTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      unawaited(pollBattery());
+    });
+  }
+
+  Future<void> pollBattery() async {
+    final device = selected;
+    final activeClient = client;
+    if (_disposed ||
+        !connected ||
+        device?.isReceiver != true ||
+        _pollingBattery) {
+      return;
+    }
+    _pollingBattery = true;
+    try {
+      final level = await activeClient.readBattery();
+      if (_disposed ||
+          !connected ||
+          !identical(client, activeClient) ||
+          selected?.id != device!.id) {
+        return;
+      }
+      if (level != batteryLevel) {
+        batteryLevel = level;
+        emit();
+      }
+    } catch (_) {
+      if (!_disposed &&
+          connected &&
+          identical(client, activeClient) &&
+          selected?.id == device!.id &&
+          batteryLevel != null) {
+        batteryLevel = null;
+        emit();
+      }
+    } finally {
+      _pollingBattery = false;
+    }
   }
 
   Future<void> scan() async {
@@ -106,6 +153,7 @@ class AppController extends ChangeNotifier {
         if (connected) {
           connected = false;
           current = null;
+          batteryLevel = null;
           message = '设备已断开，上一次编辑已恢复。';
           await client.close();
         }
@@ -187,6 +235,7 @@ class AppController extends ChangeNotifier {
     selected = device;
     connected = false;
     current = null;
+    batteryLevel = null;
     try {
       await client.close();
       if (!device.supportsConfig) {
@@ -198,6 +247,7 @@ class AppController extends ChangeNotifier {
       current = read;
       connected = true;
       _nextAutoAttempt = null;
+      if (device.isReceiver) await pollBattery();
       if (!edited) draft = draft.merge(read, client.known);
       message = '已读取设置';
       if (_pendingReconnect != null) {
@@ -233,6 +283,7 @@ class AppController extends ChangeNotifier {
       edited = false;
       if (selected != null) _drafts.remove(selected!.id);
       message = '已重新读取设备设置。';
+      if (selected?.isReceiver == true) await pollBattery();
     } catch (e) {
       error = e.toString();
       message = '重新读取设备设置失败。';
@@ -240,6 +291,7 @@ class AppController extends ChangeNotifier {
           ['disconnected', 'unavailable'].contains(e.code)) {
         connected = false;
         current = null;
+        batteryLevel = null;
         await client.close();
       }
     } finally {
@@ -271,6 +323,7 @@ class AppController extends ChangeNotifier {
         await client.close();
         connected = false;
         current = null;
+        batteryLevel = null;
         if (selected?.isReceiver == true) {
           // Main restarts after RSTP_RESTART and the receiver may rotate its
           // USB descriptors; wait for re-enumeration before reconnecting.
@@ -289,6 +342,7 @@ class AppController extends ChangeNotifier {
       } catch (_) {
         current = null;
         connected = false;
+        batteryLevel = null;
         await client.close();
       }
     } finally {
@@ -331,6 +385,7 @@ class AppController extends ChangeNotifier {
         _pendingReconnect = null;
         connected = false;
         current = null;
+        batteryLevel = null;
       }
       dfuMessage = demo
           ? '已模拟发送 DFU 命令，演示设备已断开。'
@@ -347,6 +402,7 @@ class AppController extends ChangeNotifier {
         if (isSelected) {
           connected = false;
           current = null;
+          batteryLevel = null;
           await client.close();
         }
       }
@@ -370,6 +426,7 @@ class AppController extends ChangeNotifier {
     selected = null;
     current = null;
     connected = false;
+    batteryLevel = null;
     edited = false;
     draft = TouchpadConfig();
     devices = [];
@@ -396,6 +453,7 @@ class AppController extends ChangeNotifier {
     _disposed = true;
     _epoch++;
     _timer?.cancel();
+    _batteryTimer?.cancel();
     unawaited(client.close());
     super.dispose();
   }

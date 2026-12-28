@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'app_controller.dart';
 import 'config.dart';
+import 'tray_service.dart';
 import 'transport.dart';
 
 class TouchpadApp extends StatelessWidget {
@@ -54,6 +57,7 @@ class Configurator extends StatefulWidget {
 
 class _ConfiguratorState extends State<Configurator> {
   late final AppController c;
+  final TrayService _tray = const TrayService();
   int page = 1;
   EdgeSide? _selectedEdge;
   PointPosition? _selectedPoint;
@@ -68,10 +72,24 @@ class _ConfiguratorState extends State<Configurator> {
     super.initState();
     c = widget.controller ?? AppController();
     c.addListener(_changed);
+    _syncTray();
     if (widget.controller == null) c.start();
   }
 
+  void _syncTray() {
+    unawaited(
+      _tray.update(
+        connected: c.connected,
+        wireless: c.isWirelessConnection,
+        connection: c.connectionCode,
+        battery: c.batteryLevel,
+        device: c.selected?.name,
+      ),
+    );
+  }
+
   void _changed() {
+    _syncTray();
     if (mounted) setState(() {});
   }
 
