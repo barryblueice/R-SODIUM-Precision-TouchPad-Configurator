@@ -7,17 +7,23 @@ import 'device_client.dart';
 import 'transport.dart';
 
 class AppController extends ChangeNotifier {
-  AppController({HidTransport? transport, bool? isWindows11})
-    : transport = transport ?? WindowsHidTransport() {
+  AppController({
+    HidTransport? transport,
+    bool? isWindows11,
+    this.wirelessReconnectDelay = const Duration(seconds: 3),
+    DateTime Function()? now,
+  }) : transport = transport ?? WindowsHidTransport(),
+       _now = now ?? DateTime.now {
     client = DeviceClient(this.transport);
     this.isWindows11 = isWindows11 ?? this.transport.runsOnWindows11;
   }
   HidTransport transport;
+  final Duration wirelessReconnectDelay;
+  final DateTime Function() _now;
   late DeviceClient client;
   late final bool isWindows11;
   static const _hapticMask = Capability.intensity | Capability.pressLevel;
   List<HidDevice> devices = [];
-  List<HidDevice> get touchpads => devices.where((d) => !d.isReceiver).toList();
   HidDevice? selected;
   TouchpadConfig draft = TouchpadConfig();
   TouchpadConfig? current;
@@ -104,22 +110,25 @@ class AppController extends ChangeNotifier {
           await client.close();
         }
       }
-      final candidates = touchpads
+      final candidates = devices
           .where((d) => !_dfuWaitingIds.contains(d.id))
           .toList();
       if (!connected &&
           candidates.isNotEmpty &&
           !_disposed &&
           !_dfuWaitingIds.contains(selected?.id)) {
-        final target = candidates.firstWhere(
-          (d) => d.id == selected?.id,
-          orElse: () => candidates.first,
-        );
+        final target = _preferredTarget(candidates)!;
         final newlyPresent = !previousIds.contains(target.id);
-        if (newlyPresent ||
-            target.id != selected?.id ||
-            _nextAutoAttempt == null ||
-            !DateTime.now().isBefore(_nextAutoAttempt!)) {
+        final waitingForWirelessReconnect =
+            _pendingReconnect != null &&
+            selected?.isReceiver == true &&
+            _nextAutoAttempt != null &&
+            _now().isBefore(_nextAutoAttempt!);
+        if (!waitingForWirelessReconnect &&
+            (newlyPresent ||
+                target.id != selected?.id ||
+                _nextAutoAttempt == null ||
+                !_now().isBefore(_nextAutoAttempt!))) {
           await connect(target);
         }
       }
@@ -129,6 +138,20 @@ class AppController extends ChangeNotifier {
       _scanning = false;
       emit();
     }
+  }
+
+  HidDevice? _preferredTarget(List<HidDevice> candidates) {
+    if (candidates.isEmpty) return null;
+    for (final d in candidates) {
+      if (d.id == selected?.id) return d;
+    }
+    for (final d in candidates) {
+      if (d.isTouchpad) return d;
+    }
+    for (final d in candidates) {
+      if (d.isReceiver) return d;
+    }
+    return candidates.first;
   }
 
   void update(TouchpadConfig value) {
@@ -147,7 +170,7 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> connect(HidDevice device) async {
-    if (busy || _disposed || device.isReceiver) return;
+    if (busy || _disposed) return;
     _epoch++;
     busy = true;
     error = null;
@@ -166,12 +189,12 @@ class AppController extends ChangeNotifier {
     current = null;
     try {
       await client.close();
-      if (device.productId != 0x072C) {
+      if (!device.supportsConfig) {
         message = '已选择设备，可在设备信息中进入 DFU 模式。';
-        _nextAutoAttempt = DateTime.now().add(const Duration(seconds: 10));
+        _nextAutoAttempt = _now().add(const Duration(seconds: 10));
         return;
       }
-      final read = await client.connect(device.id);
+      final read = await client.connect(device.id, wireless: device.isReceiver);
       current = read;
       connected = true;
       _nextAutoAttempt = null;
@@ -190,7 +213,7 @@ class AppController extends ChangeNotifier {
     } catch (e) {
       error = e.toString();
       message = '连接未完成，上一次编辑已恢复。';
-      _nextAutoAttempt = DateTime.now().add(const Duration(seconds: 10));
+      _nextAutoAttempt = _now().add(const Duration(seconds: 10));
       await client.close();
     } finally {
       busy = false;
@@ -248,6 +271,11 @@ class AppController extends ChangeNotifier {
         await client.close();
         connected = false;
         current = null;
+        if (selected?.isReceiver == true) {
+          // Main restarts after RSTP_RESTART and the receiver may rotate its
+          // USB descriptors; wait for re-enumeration before reconnecting.
+          _nextAutoAttempt = _now().add(wirelessReconnectDelay);
+        }
       } else {
         current = result.config;
         edited = unsupportedChanges;
@@ -357,7 +385,9 @@ class AppController extends ChangeNotifier {
       discoveryError = e.toString();
     }
     busy = false;
-    if (enabled && touchpads.isNotEmpty) await connect(touchpads.first);
+    if (enabled && devices.isNotEmpty) {
+      await connect(_preferredTarget(devices)!);
+    }
     emit();
   }
 

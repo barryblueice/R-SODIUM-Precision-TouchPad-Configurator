@@ -23,6 +23,8 @@ class HidDevice {
   final int vendorId, productId;
   final String dfuPath;
   bool get isReceiver => vendorId == 0x0D00 && productId == 0x072D;
+  bool get isTouchpad => vendorId == 0x0D00 && productId == 0x072C;
+  bool get supportsConfig => isTouchpad || isReceiver;
   String get kindLabel => isReceiver ? '接收器' : '触摸板';
   bool get supportsDfu =>
       vendorId == 0x0D00 &&
@@ -114,6 +116,7 @@ class WindowsHidTransport extends HidTransport {
 class MockHidTransport extends HidTransport {
   MockHidTransport({
     this.legacy = false,
+    this.receiver = false,
     this.capabilities = Capability.all,
     this.configVersion = 5,
   }) : config = TouchpadConfig(
@@ -124,12 +127,14 @@ class MockHidTransport extends HidTransport {
                  0,
        );
   final bool legacy;
+  final bool receiver;
   final int capabilities;
   final int configVersion;
   bool present = true, opened = false;
   bool dropWriteReply = false, ignoreWrites = false;
   int writeStatus = Status.ok;
   int writes = 0;
+  int featureReads = 0, featureWrites = 0;
   int dfuRequests = 0;
   TouchpadConfig config;
   final Queue<Uint8List> replies = Queue();
@@ -139,12 +144,17 @@ class MockHidTransport extends HidTransport {
   Future<List<HidDevice>> enumerate() async => present
       ? [
           HidDevice(
-            id: legacy ? 'demo-legacy' : 'demo-v$configVersion',
-            name: 'R-SODIUM 演示触摸板',
-            serial: 'DEMO-0001',
-            collections: 3,
-            details: '内存模拟设备，不连接硬件',
-            dfuPath: 'demo-dfu',
+            id: receiver
+                ? 'demo-receiver-v$configVersion'
+                : legacy
+                ? 'demo-legacy'
+                : 'demo-v$configVersion',
+            name: receiver ? 'R-SODIUM 演示接收器' : 'R-SODIUM 演示触摸板',
+            serial: receiver ? 'DEMO-RX-0001' : 'DEMO-0001',
+            collections: receiver ? 4 : 3,
+            details: receiver ? '内存模拟 2.4G 接收器，不连接硬件' : '内存模拟设备，不连接硬件',
+            productId: receiver ? 0x072D : 0x072C,
+            dfuPath: receiver ? 'demo-receiver-dfu' : 'demo-dfu',
           ),
         ]
       : [];
@@ -225,6 +235,10 @@ class MockHidTransport extends HidTransport {
   @override
   Future<int> getFeature(int reportId) async {
     check();
+    featureReads++;
+    if (receiver) {
+      throw const HidException('unsupported', '2.4G 接收器不提供 Feature 配置通道');
+    }
     return switch (reportId) {
       0x40 => config.pressLevel,
       0x41 => config.intensity,
@@ -235,6 +249,10 @@ class MockHidTransport extends HidTransport {
   @override
   Future<void> setFeature(int reportId, int value) async {
     check();
+    featureWrites++;
+    if (receiver) {
+      throw const HidException('unsupported', '2.4G 接收器不提供 Feature 配置通道');
+    }
     writes++;
     if (writeStatus != 0) throw const HidException('io', '模拟 Feature 写入失败');
     if (!ignoreWrites) {

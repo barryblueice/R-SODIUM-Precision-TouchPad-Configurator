@@ -60,7 +60,12 @@ struct Collection {
   bool SupportsDfu() const {
     return dfu::IsInterface(vendor, product, interface_number, caps.OutputReportByteLength);
   }
+  bool HasGenericConfig() const {
+    return caps.UsagePage == 0xFF00 && caps.Usage == 1 &&
+           caps.InputReportByteLength == 65 && caps.OutputReportByteLength == 65;
+  }
 };
+constexpr int kMaxReadTimeoutMs = 5000;
 std::string Container(HDEVINFO set, SP_DEVINFO_DATA& device, const std::wstring& path) {
   GUID id{};
   DEVPROPTYPE type = 0;
@@ -312,16 +317,17 @@ HidBridge::Value HidBridge::Run(const std::string& method, const Map& args) {
     for (const auto& c : Enumerate()) {
       if (c.container != *id) continue;
       found = true;
-      // Other product IDs are exposed for DFU only; do not assume their
-      // configuration reports share the 072C protocol.
-      if (c.product != 0x072C) continue;
-      if (c.caps.UsagePage == 0xFF00 && c.caps.Usage == 1 &&
-          c.caps.InputReportByteLength == 65 && c.caps.OutputReportByteLength == 65 &&
-          generic_ == INVALID_HANDLE_VALUE) {
+      // 072A/072B are DFU-only; 072C (wired touchpad) and 072D (2.4G receiver)
+      // expose the 64-byte generic HID configuration channel on interface 0.
+      if (c.product != 0x072C && c.product != 0x072D) continue;
+      if (c.HasGenericConfig() && generic_ == INVALID_HANDLE_VALUE) {
         generic_ = CreateFileW(c.path.c_str(), GENERIC_READ | GENERIC_WRITE,
           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
         if (generic_ != INVALID_HANDLE_VALUE) HidD_FlushQueue(generic_);
       }
+      // The receiver keeps Feature 0x40/0x41 for Windows Haptics; never use
+      // them as a configuration fallback.
+      if (c.product != 0x072C) continue;
       const bool supported[] = {c.press, c.intensity};
       for (int i = 0; i < 2; i++) {
         if (supported[i] && c.caps.FeatureReportByteLength >= 2 && features_[i] == INVALID_HANDLE_VALUE) {
@@ -333,7 +339,7 @@ HidBridge::Value HidBridge::Run(const std::string& method, const Map& args) {
     }
     if (!found) throw NativeError("disconnected", "Target device is no longer present");
     if (generic_ == INVALID_HANDLE_VALUE && features_[0] == INVALID_HANDLE_VALUE && features_[1] == INVALID_HANDLE_VALUE) {
-      throw NativeError("access_denied", "No accessible configuration collection for 0D00:072C");
+      throw NativeError("access_denied", "No accessible configuration collection for 0D00:072C/072D");
     }
     return Value();
   }
@@ -353,7 +359,7 @@ HidBridge::Value HidBridge::Run(const std::string& method, const Map& args) {
   if (method == "read") {
     if (generic_ == INVALID_HANDLE_VALUE) throw NativeError("no_generic", "Vendor HID interface unavailable");
     const int timeout = Integer(args, "timeoutMs");
-    if (timeout < 1 || timeout > 1500) throw NativeError("argument", "Invalid read timeout");
+    if (timeout < 1 || timeout > kMaxReadTimeoutMs) throw NativeError("argument", "Invalid read timeout");
     std::vector<uint8_t> report(65, 0);
     ScopedHandle event{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
     if (!event.value) Fail("CreateEvent");

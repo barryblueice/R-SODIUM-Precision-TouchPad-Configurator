@@ -339,6 +339,24 @@ void main() {
     },
   );
 
+  test('2.4G receiver saves the switch through RSTP without Feature', () async {
+    final mock = MockHidTransport(receiver: true);
+    final c = AppController(transport: mock);
+    addTearDown(c.dispose);
+    await c.scan();
+    expect(c.selected!.isReceiver, isTrue);
+    expect(c.connected, isTrue, reason: c.error);
+    expect(c.draft.autoSwitchConnection, isTrue);
+    c.update(c.draft.copyWith(autoSwitchConnection: false));
+    await c.apply();
+    expect(c.error, isNull);
+    expect(c.current!.autoSwitchConnection, isFalse);
+    expect(mock.config.autoSwitchConnection, isFalse);
+    expect(mock.writes, 1);
+    expect(mock.featureReads, 0);
+    expect(mock.featureWrites, 0);
+  });
+
   testWidgets(
     'Unsupported switch explicitly shows preview and does not write',
     (tester) async {

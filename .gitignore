@@ -18,6 +18,7 @@
 /test/*
 !/test/auto_switch_connection_test.dart
 !/test/custom_gesture_haptics_test.dart
+!/test/wireless_receiver_test.dart
 
 # Windows Flutter 临时文件
 /windows/flutter/ephemeral/

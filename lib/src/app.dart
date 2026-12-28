@@ -202,9 +202,7 @@ class _ConfiguratorState extends State<Configurator> {
                                   children: [
                                     if (!c.connected) ...[
                                       _notice(
-                                        c.busy
-                                            ? '正在连接触摸板…'
-                                            : '未连接触摸板。接入 USB 后将自动连接。',
+                                        c.busy ? '正在连接设备…' : '未连接设备。接入 USB 触摸板或已配对的 2.4G 接收器后将自动连接。',
                                       ),
                                       const SizedBox(height: 16),
                                     ],
@@ -253,7 +251,7 @@ class _ConfiguratorState extends State<Configurator> {
   }
 
   Widget _deviceSelector() {
-    final devices = c.touchpads;
+    final devices = c.devices;
     final available = devices.any((d) => d.id == c.selected?.id);
     return Padding(
       padding: const EdgeInsets.all(16),
@@ -398,7 +396,14 @@ class _ConfiguratorState extends State<Configurator> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           _detail('名称', _selectedDevicePresent ? c.selected!.name : '未连接'),
-          _detail('连接', _selectedDevicePresent ? 'USB' : '未连接'),
+          _detail(
+            '连接',
+            !_selectedDevicePresent
+                ? '未连接'
+                : c.selected!.isReceiver
+                ? 'USB · 2.4G 接收器'
+                : 'USB',
+          ),
           _detail('设备 ID', c.selected?.usbId ?? '—'),
           _detail('序列号', _selectedDevicePresent ? c.selected!.serial : '—'),
           _detail(

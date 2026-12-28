@@ -13,12 +13,16 @@ class ApplyResult {
 
 class DeviceClient {
   DeviceClient(this.transport);
+  static const wiredTimeoutMs = 1500;
+  static const wirelessTimeoutMs = 3000;
   final HidTransport transport;
   bool modern = false;
   int configVersion = 1;
   int capabilities = 0, known = 0;
   String firmware = '未读取';
   String note = '';
+  bool wireless = false;
+  int get _timeoutMs => wireless ? wirelessTimeoutMs : wiredTimeoutMs;
   int _sequence = 0;
   bool _requestActive = false;
   int _generation = 0;
@@ -36,16 +40,17 @@ class DeviceClient {
     if (_requestActive) throw StateError('只允许一个未完成请求');
     _requestActive = true;
     final generation = _generation;
+    final timeoutMs = _timeoutMs;
     try {
       final attempts = retry && command != Command.write ? 2 : 1;
+      _sequence = _sequence % 65535 + 1;
+      final seq = _sequence;
       for (var attempt = 0; attempt < attempts; attempt++) {
-        _sequence = _sequence % 65535 + 1;
-        final seq = _sequence;
         try {
           await transport.send(Packet(command, seq, payload: payload).encode());
           final elapsed = Stopwatch()..start();
-          while (elapsed.elapsedMilliseconds < 1500) {
-            final remaining = 1500 - elapsed.elapsedMilliseconds;
+          while (elapsed.elapsedMilliseconds < timeoutMs) {
+            final remaining = timeoutMs - elapsed.elapsedMilliseconds;
             if (remaining <= 0) break;
             final raw = await transport.read(remaining);
             if (_generation != generation) {
@@ -74,8 +79,9 @@ class DeviceClient {
     }
   }
 
-  Future<TouchpadConfig> connect(String id) async {
+  Future<TouchpadConfig> connect(String id, {bool wireless = false}) async {
     modern = false;
+    this.wireless = wireless;
     configVersion = 1;
     capabilities = known = 0;
     firmware = '未读取';
@@ -85,9 +91,16 @@ class DeviceClient {
     try {
       response = await request(Command.info);
     } on HidException catch (e) {
+      if (wireless) {
+        throw HidException(
+          e.code == 'timeout' ? 'wireless_timeout' : e.code,
+          '2.4G 接收器配置握手失败：${e.message}。请确认接收器与触摸板固件已配套升级，且触摸板处于 2.4G 连接状态。',
+        );
+      }
       if (!['timeout', 'no_generic', 'unsupported'].contains(e.code)) rethrow;
       note = 'RSTP 握手不可用，使用旧 Feature 接口。';
     } on ProtocolException catch (e) {
+      if (wireless) rethrow;
       if (e.status != Status.unsupported) rethrow;
       note = '设备未支持 RSTP，使用旧 Feature 接口。';
     }
@@ -102,6 +115,12 @@ class DeviceClient {
   }
 
   Future<TouchpadConfig> readConfig() async {
+    if (!modern && wireless) {
+      throw const HidException(
+        'wireless_unavailable',
+        '2.4G 接收器需要使用 RSTP 配置通道',
+      );
+    }
     if (modern) {
       final config = TouchpadConfig.decode(
         (await request(Command.read)).payload,
