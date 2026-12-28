@@ -137,15 +137,15 @@ void TrayIcon::ShowContextMenu() {
 
   const std::wstring status =
       connected_ ? L"状态：已连接" : L"状态：未连接";
-  AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, status.c_str());
+  AppendMenuW(menu, MF_STRING, 0, status.c_str());
   const std::wstring link =
       connected_ ? L"连接方式：" + connection_ : L"连接方式：—";
-  AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, link.c_str());
+  AppendMenuW(menu, MF_STRING, 0, link.c_str());
   if (connected_ && wireless_) {
     const std::wstring battery = battery_ >= 0
                                      ? L"电量：" + std::to_wstring(battery_) + L"%"
                                      : L"电量：未知";
-    AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, battery.c_str());
+    AppendMenuW(menu, MF_STRING, 0, battery.c_str());
   }
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, kMenuOpen, L"打开主窗口");

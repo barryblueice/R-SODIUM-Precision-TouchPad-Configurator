@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import 'app_controller.dart';
+import 'app_settings.dart';
 import 'config.dart';
 import 'tray_service.dart';
 import 'transport.dart';
@@ -58,11 +59,15 @@ class Configurator extends StatefulWidget {
 class _ConfiguratorState extends State<Configurator> {
   late final AppController c;
   final TrayService _tray = const TrayService();
+  final AppSettingsService _appSettings = const AppSettingsService();
+  SoftwareSettings _softwareSettings = const SoftwareSettings();
+  bool _settingsLoading = true, _savingSettings = false;
+  String? _settingsError;
   int page = 1;
   EdgeSide? _selectedEdge;
   PointPosition? _selectedPoint;
   final Map<bool, String> _dfuSelections = {};
-  static const titles = ['设备信息', '触觉设置', '设备设置', '边缘手势', '单点手势'];
+  static const titles = ['设备信息', '触觉设置', '设备设置', '边缘手势', '单点手势', '软件设置'];
   bool get _editable => c.connected && !c.busy;
   bool get _selectedDevicePresent =>
       c.devices.any((d) => d.id == c.selected?.id);
@@ -73,7 +78,40 @@ class _ConfiguratorState extends State<Configurator> {
     c = widget.controller ?? AppController();
     c.addListener(_changed);
     _syncTray();
+    unawaited(_loadSoftwareSettings());
     if (widget.controller == null) c.start();
+  }
+
+  Future<void> _loadSoftwareSettings() async {
+    final settings = await _appSettings.load();
+    if (!mounted) return;
+    setState(() {
+      _softwareSettings = settings;
+      _settingsLoading = false;
+    });
+  }
+
+  Future<void> _updateSoftwareSetting(String key, bool value) async {
+    if (_savingSettings) return;
+    setState(() {
+      _savingSettings = true;
+      _settingsError = null;
+    });
+    final saved = await _appSettings.setSetting(key, value);
+    if (!mounted) return;
+    setState(() {
+      _savingSettings = false;
+      if (saved) {
+        _softwareSettings = switch (key) {
+          'startMinimized' => _softwareSettings.copyWith(startMinimized: value),
+          'closeDirect' => _softwareSettings.copyWith(closeDirect: value),
+          'autoStart' => _softwareSettings.copyWith(autoStart: value),
+          _ => _softwareSettings,
+        };
+      } else {
+        _settingsError = '设置保存失败，请检查系统权限后重试。';
+      }
+    });
   }
 
   void _syncTray() {
@@ -126,6 +164,7 @@ class _ConfiguratorState extends State<Configurator> {
                     (3, Icons.swipe_rounded),
                     (4, Icons.touch_app_rounded),
                     (0, Icons.usb_rounded),
+                    (5, Icons.settings_rounded),
                   ])
                     Padding(
                       padding: const EdgeInsets.symmetric(
@@ -218,14 +257,15 @@ class _ConfiguratorState extends State<Configurator> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    if (!c.connected) ...[
+                                    if (page != 5 && !c.connected) ...[
                                       _notice(
                                         c.busy ? '正在连接设备…' : '未连接设备。接入 USB 触摸板或已配对的 2.4G 接收器后将自动连接。',
                                       ),
                                       const SizedBox(height: 16),
                                     ],
-                                    if (c.error != null ||
-                                        c.discoveryError != null) ...[
+                                    if (page != 5 &&
+                                        (c.error != null ||
+                                            c.discoveryError != null)) ...[
                                       _notice(
                                         c.error ?? c.discoveryError!,
                                         error: true,
@@ -237,7 +277,8 @@ class _ConfiguratorState extends State<Configurator> {
                                       1 => _hapticPage(),
                                       2 => _generalPage(),
                                       3 => _edgePage(),
-                                      _ => _pointPage(),
+                                      4 => _pointPage(),
+                                      _ => _softwareSettingsPage(),
                                     },
                                   ],
                                 ),
@@ -858,6 +899,55 @@ class _ConfiguratorState extends State<Configurator> {
       ),
     ),
   ];
+  List<Widget> _softwareSettingsPage() => [
+    if (_settingsError != null) ...[
+      _notice(_settingsError!, error: true),
+      const SizedBox(height: 16),
+    ],
+    _card(
+      '启动与窗口行为',
+      '',
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('启动时最小化到托盘'),
+            subtitle: const Text('下次启动软件时不显示主窗口，直接驻留系统托盘。'),
+            value: _softwareSettings.startMinimized,
+            onChanged: _settingsLoading || _savingSettings
+                ? null
+                : (value) => _updateSoftwareSetting('startMinimized', value),
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('关闭窗口时直接退出软件'),
+            subtitle: const Text('关闭后立即结束进程；关闭此选项时，关闭窗口会隐藏到托盘。'),
+            value: _softwareSettings.closeDirect,
+            onChanged: _settingsLoading || _savingSettings
+                ? null
+                : (value) => _updateSoftwareSetting('closeDirect', value),
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile.adaptive(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('开机自动启动'),
+            subtitle: const Text('登录 Windows 后自动启动本软件。'),
+            value: _softwareSettings.autoStart,
+            onChanged: _settingsLoading || _savingSettings
+                ? null
+                : (value) => _updateSoftwareSetting('autoStart', value),
+          ),
+          if (_settingsLoading) ...[
+            const SizedBox(height: 12),
+            const LinearProgressIndicator(minHeight: 2),
+          ],
+        ],
+      ),
+    ),
+  ];
+
   List<Widget> _edgePage() {
     final selectedEdge = _selectedEdge;
     final edgeEditable = _editable && selectedEdge != null;
@@ -1229,26 +1319,28 @@ class _ConfiguratorState extends State<Configurator> {
     messenger.showSnackBar(SnackBar(content: Text(c.message)));
   }
 
-  Widget _actions() => Wrap(
-    spacing: 8,
-    crossAxisAlignment: WrapCrossAlignment.center,
-    children: [
-      IconButton(
-        tooltip: '重新读取设备',
-        onPressed: _editable ? () => _runDeviceAction(c.refresh) : null,
-        icon: const Icon(Icons.refresh),
-      ),
-      TextButton(
-        onPressed: _editable ? c.useDeviceValues : null,
-        child: const Text('恢复设备值'),
-      ),
-      FilledButton.icon(
-        onPressed: c.canApply ? () => _runDeviceAction(c.apply) : null,
-        icon: const Icon(Icons.check_rounded),
-        label: Text(c.demo ? '保存到演示设备' : '保存'),
-      ),
-    ],
-  );
+  Widget _actions() => page == 5
+      ? const SizedBox.shrink()
+      : Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            IconButton(
+              tooltip: '重新读取设备',
+              onPressed: _editable ? () => _runDeviceAction(c.refresh) : null,
+              icon: const Icon(Icons.refresh),
+            ),
+            TextButton(
+              onPressed: _editable ? c.useDeviceValues : null,
+              child: const Text('恢复设备值'),
+            ),
+            FilledButton.icon(
+              onPressed: c.canApply ? () => _runDeviceAction(c.apply) : null,
+              icon: const Icon(Icons.check_rounded),
+              label: Text(c.demo ? '保存到演示设备' : '保存'),
+            ),
+          ],
+        );
 }
 
 class NumberEditor extends StatefulWidget {

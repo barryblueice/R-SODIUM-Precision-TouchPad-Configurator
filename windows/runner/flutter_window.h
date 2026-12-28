@@ -34,8 +34,11 @@ class FlutterWindow : public Win32Window {
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
   std::unique_ptr<HidBridge> hid_bridge_;
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> tray_channel_;
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> settings_channel_;
   std::unique_ptr<TrayIcon> tray_;
   bool exiting_ = false;
+  bool start_minimized_ = false;
+  bool close_direct_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

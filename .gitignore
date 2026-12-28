@@ -19,6 +19,7 @@
 !/test/auto_switch_connection_test.dart
 !/test/custom_gesture_haptics_test.dart
 !/test/wireless_receiver_test.dart
+!/test/software_settings_test.dart
 !/test/native/
 !/test/native/tray_logic_test.cpp
 

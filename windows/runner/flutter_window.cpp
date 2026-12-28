@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 
+#include "app_settings.h"
 #include "flutter/generated_plugin_registrant.h"
 
 namespace {
@@ -59,6 +60,9 @@ bool FlutterWindow::OnCreate() {
   if (!Win32Window::OnCreate()) {
     return false;
   }
+  const AppSettings settings = LoadAppSettings();
+  start_minimized_ = settings.start_minimized;
+  close_direct_ = settings.close_direct;
 
   RECT frame = GetClientArea();
 
@@ -113,10 +117,58 @@ bool FlutterWindow::OnCreate() {
         }
         result->Success();
       });
+  settings_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "technology.rsodium/settings",
+          &flutter::StandardMethodCodec::GetInstance());
+  settings_channel_->SetMethodCallHandler(
+      [this](const auto& call,
+             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+                 result) {
+        if (call.method_name() == "getSettings") {
+          const AppSettings current = LoadAppSettings();
+          flutter::EncodableMap values;
+          values[flutter::EncodableValue("startMinimized")] =
+              flutter::EncodableValue(current.start_minimized);
+          values[flutter::EncodableValue("closeDirect")] =
+              flutter::EncodableValue(current.close_direct);
+          values[flutter::EncodableValue("autoStart")] =
+              flutter::EncodableValue(current.auto_start);
+          result->Success(flutter::EncodableValue(values));
+          return;
+        }
+        if (call.method_name() == "setSetting") {
+          const auto* map =
+              std::get_if<flutter::EncodableMap>(call.arguments());
+          if (!map) {
+            result->Error("argument", "Expected map");
+            return;
+          }
+          const std::string key = StringValue(*map, "key", "");
+          const bool value = BoolValue(*map, "value", false);
+          bool saved = false;
+          if (key == "startMinimized") {
+            saved = SaveStartMinimized(value);
+            if (saved) start_minimized_ = value;
+          } else if (key == "closeDirect") {
+            saved = SaveCloseDirect(value);
+            if (saved) close_direct_ = value;
+          } else if (key == "autoStart") {
+            saved = SaveAutoStart(value);
+          } else {
+            result->Error("argument", "Unknown setting");
+            return;
+          }
+          result->Success(flutter::EncodableValue(saved));
+          return;
+        }
+        result->NotImplemented();
+      });
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    if (!start_minimized_) this->Show();
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -128,6 +180,10 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  if (settings_channel_) {
+    settings_channel_->SetMethodCallHandler(nullptr);
+    settings_channel_.reset();
+  }
   if (tray_channel_) {
     tray_channel_->SetMethodCallHandler(nullptr);
     tray_channel_.reset();
@@ -159,10 +215,11 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
   if (message == WM_CLOSE) {
-    if (!exiting_) {
+    if (!exiting_ && !close_direct_) {
       ShowWindow(hwnd, SW_HIDE);
       return 0;
     }
+    exiting_ = true;
     DestroyWindow(hwnd);
     return 0;
   }
